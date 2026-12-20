@@ -1,0 +1,25 @@
+name: keep-alive
+
+# Render's free web services sleep after 15 minutes without traffic. This ping
+# every ten minutes keeps anivexa-api awake so a viewer never waits through a
+# cold start. QStash was the first choice, but the account's Upstash key is a
+# database key rather than a QStash token, so the schedule lives here.
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping the API
+        run: |
+          curl -fsS --max-time 90 --retry 2 --retry-delay 5 \
+            https://anivexa-api-v8f4.onrender.com/map/16498 -o /dev/null
+          echo "warm: $(date -u +%FT%TZ)"
