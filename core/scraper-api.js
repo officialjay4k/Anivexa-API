@@ -225,16 +225,17 @@ const decodeBody = (text) => {
  * Wraps `fetch` once. The original is kept so the exit call, the Upstash mirror and
  * localhost never recurse through the adapter.
  */
-export function installScraperApi() {
-  if (installed) return false;
-  if (!scraperApiEnabled()) return false;
-
+/**
+ * Wraps any fetch-shaped function. Providers that impersonate a browser's TLS use
+ * their own client instead of global fetch, so they get the same retry by passing
+ * that client's fetch through here.
+ */
+export function wrapFetch(original) {
   const eligible = paidHosts();
   const rendered = renderHosts();
-  const original = globalThis.fetch.bind(globalThis);
   const root = baseUrl();
 
-  globalThis.fetch = async (input, init) => {
+  return async (input, init) => {
     const target = absolute(input);
     let host = "";
     try {
@@ -364,10 +365,17 @@ export function installScraperApi() {
 
     return response;
   };
+}
+
+export function installScraperApi() {
+  if (installed) return false;
+  if (!scraperApiEnabled()) return false;
+
+  globalThis.fetch = wrapFetch(globalThis.fetch.bind(globalThis));
 
   installed = true;
   console.log(
-    `Egress exit enabled (${chain().join(" -> ") || "none"}) — paid hosts ${eligible.length}, render hosts ${rendered.length}, ttl ${cacheTtl()}s`
+    `Egress exit enabled (${chain().join(" -> ") || "none"}) — paid hosts ${paidHosts().length}, render hosts ${renderHosts().length}, ttl ${cacheTtl()}s`
   );
   return true;
 }

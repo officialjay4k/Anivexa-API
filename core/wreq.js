@@ -1,4 +1,5 @@
 import { getProxyUrl } from "./proxy.js";
+import { scraperApiEnabled, wrapFetch } from "./scraper-api.js";
 
 const sessions = new Map();
 
@@ -33,6 +34,16 @@ export async function wreqFetch(url, options = {}) {
     ...request
   } = options;
   const client = await getSession(session, browser, os);
+
+  // The client speaks with a browser's TLS fingerprint, so it is the one that gets
+  // past the sites' bot checks. It still has to go through the same exit retry,
+  // otherwise a challenged provider would never see one.
+  if (scraperApiEnabled() && !client.__egressWrapped) {
+    const inner = client.fetch.bind(client);
+    client.fetch = wrapFetch(inner);
+    client.__egressWrapped = true;
+  }
+
   for (const item of warm) {
     await client.fetch(item.url, {
       method: item.method ?? "GET",
