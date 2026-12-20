@@ -388,7 +388,19 @@ export function wrapFetch(original) {
             if (!proxied.ok) {
               // A refusal from the site itself is not cached and not retried here.
               stats.exit_failures += 1;
-              stats.last_failure = { host, engine, status: proxied.status, at: new Date().toISOString() };
+              const preview = await proxied
+                .clone()
+                .text()
+                .then((text) => text.slice(0, 200))
+                .catch(() => "");
+              stats.last_failure = {
+                host,
+                engine,
+                status: proxied.status,
+                preview,
+                url: proxied.url,
+                at: new Date().toISOString(),
+              };
               noteFailure(engine, proxied.status);
               break;
             }
