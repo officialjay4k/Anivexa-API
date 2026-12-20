@@ -62,6 +62,7 @@ const stats = {
   last_exit: null,
   last_cache_hit: null,
   last_failure: null,
+  failures: {},
 };
 
 const provider = () => (process.env.SCRAPER_PROVIDER ?? "").trim().toLowerCase();
@@ -201,6 +202,11 @@ const cacheKey = (target, method, body) => {
 };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const noteFailure = (engine, detail) => {
+  const key = `${engine}:${detail}`;
+  stats.failures[key] = (stats.failures[key] ?? 0) + 1;
+};
 
 /**
  * Paid engines are rate limited by concurrency on every plan, and a burst of
@@ -359,6 +365,7 @@ export function wrapFetch(original) {
             } catch (error) {
               stats.exit_failures += 1;
               stats.last_failure = { host, engine, error: String(error).slice(0, 160), at: new Date().toISOString() };
+              noteFailure(engine, "exception");
               await sleep(600);
               continue;
             }
@@ -370,6 +377,7 @@ export function wrapFetch(original) {
             if (proxied.status === 429 || proxied.status >= 500) {
               stats.exit_failures += 1;
               stats.last_failure = { host, engine, status: proxied.status, at: new Date().toISOString() };
+              noteFailure(engine, proxied.status);
               if (tryIndex === 0) {
                 await sleep(1_500);
                 continue;
@@ -381,6 +389,7 @@ export function wrapFetch(original) {
               // A refusal from the site itself is not cached and not retried here.
               stats.exit_failures += 1;
               stats.last_failure = { host, engine, status: proxied.status, at: new Date().toISOString() };
+              noteFailure(engine, proxied.status);
               break;
             }
 
