@@ -47,6 +47,10 @@ const DEFAULT_PAID_HOSTS = [
 ];
 
 let installed = false;
+// The exit hop is plain HTTP to our own relay, so it uses the runtime's fetch even
+// when the caller is a TLS-impersonating client: impersonation belongs to the site,
+// and a client that mangles the relay URL only costs a wasted call.
+let plainFetch = null;
 
 const stats = {
   started_at: new Date().toISOString(),
@@ -278,6 +282,7 @@ const decodeBody = (text) => {
  * that client's fetch through here.
  */
 export function wrapFetch(original) {
+  const send = plainFetch ?? original;
   const eligible = paidHosts();
   const rendered = renderHosts();
   const root = baseUrl();
@@ -368,7 +373,7 @@ export function wrapFetch(original) {
             let proxied;
             try {
               const call = exitRequest(target, engine, apiKey(), init, render);
-              proxied = await original(call.url, call.init);
+              proxied = await send(call.url, call.init);
             } catch (error) {
               stats.exit_failures += 1;
               stats.last_failure = { host, engine, error: String(error).slice(0, 160), at: new Date().toISOString() };
@@ -461,7 +466,8 @@ export function installScraperApi() {
   if (installed) return false;
   if (!scraperApiEnabled()) return false;
 
-  globalThis.fetch = wrapFetch(globalThis.fetch.bind(globalThis));
+  plainFetch = globalThis.fetch.bind(globalThis);
+  globalThis.fetch = wrapFetch(plainFetch);
 
   installed = true;
   console.log(
