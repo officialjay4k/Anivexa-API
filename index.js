@@ -18,7 +18,7 @@ import { getEpisodesResponse, getFilteredEpisodesResponse } from "./core/episode
 import { resolveProviders }         from "./core/episode-strategy.js";
 import { getAsync, setAsync, isFresh, mapTTL, WATCH_TTL, _CACHE_ENABLED } from "./core/smartcache.js";
 import { getProxyUrl } from "./core/proxy.js";
-import { scraperApiEnabled } from "./core/scraper-api.js";
+import { scraperApiEnabled, scraperStats } from "./core/scraper-api.js";
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data, null, 2), {
@@ -259,6 +259,8 @@ export default {
     }
 
     if (path === "/egress" || path === "/proxy/check") return egressReport();
+
+    if (path === "/scraper-stats") return json(scraperStats());
 
     if (path === "/exit-probe") {
       const target = url.searchParams.get("url");
