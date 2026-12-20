@@ -27,6 +27,8 @@
  *   SCRAPER_CACHE_TTL    seconds, default 86400
  */
 
+import { redisGet, redisReady, redisSet } from "./redis.js";
+
 const BLOCKED_STATUS = new Set([401, 403, 407, 429, 503, 520, 521, 522, 523, 524, 525, 526, 527]);
 const CHALLENGE = /(just a moment|attention required|cf-chl|enable javascript and cookies|checking your browser)/i;
 
@@ -83,37 +85,6 @@ const renderHosts = () => list(process.env.SCRAPER_RENDER_HOSTS, []);
 
 const matches = (host, entries) => entries.some((entry) => host === entry || host.endsWith(`.${entry}`));
 
-const redisUrl = () => (process.env.UPSTASH_REDIS_REST_URL ?? "").trim().replace(/\/+$/, "");
-const redisToken = () => (process.env.UPSTASH_REDIS_REST_TOKEN ?? "").trim();
-const redisReady = () => Boolean(redisUrl() && redisToken());
-
-async function redisGet(key) {
-  if (!redisReady()) return null;
-  try {
-    const response = await fetch(`${redisUrl()}/get/${encodeURIComponent(key)}`, {
-      headers: { authorization: `Bearer ${redisToken()}` },
-    });
-    if (!response.ok) return null;
-    const payload = await response.json();
-    return typeof payload?.result === "string" ? payload.result : null;
-  } catch {
-    return null;
-  }
-}
-
-async function redisSet(key, value, ttl) {
-  if (!redisReady()) return false;
-  try {
-    const response = await fetch(`${redisUrl()}/set/${encodeURIComponent(key)}?EX=${ttl}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${redisToken()}`, "content-type": "text/plain" },
-      body: value,
-    });
-    return response.ok;
-  } catch {
-    return false;
-  }
-}
 
 export function scraperApiEnabled() {
   const engines = chain();

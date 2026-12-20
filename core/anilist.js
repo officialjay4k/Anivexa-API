@@ -1,4 +1,9 @@
+import { redisJson, setRedisJson } from "./redis.js";
+
 const __name = (fn, _) => fn;
+
+const MEDIA_TTL = 86_400;
+const mediaKey = (id) => `anilist:v1:${id}`;
 
 var resolved = new Map();
 var inflight = new Map();
@@ -114,6 +119,12 @@ async function getMedia(anilistId) {
   if (resolved.has(id)) return resolved.get(id);
   if (inflight.has(id)) return inflight.get(id);
   const promise = (async () => {
+    const cached = await redisJson(mediaKey(id));
+    if (cached) {
+      resolved.set(id, cached);
+      return cached;
+    }
+
     const arm = await fetch(`${ARM}?source=anilist&id=${id}`, {
       headers: { "User-Agent": UA, "Accept": "application/json" }
     }).then((r) => {
@@ -141,6 +152,7 @@ async function getMedia(anilistId) {
       synonyms: Array.isArray(al.synonyms) ? al.synonyms : [],
     };
     resolved.set(id, media);
+    await setRedisJson(mediaKey(id), media, MEDIA_TTL);
     inflight.delete(id);
     return media;
   })().catch((e) => {
