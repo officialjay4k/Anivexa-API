@@ -197,8 +197,11 @@ async function exitProbe(target) {
 
   const direct = await read("direct", () => fetch(target, { redirect: "follow", signal: AbortSignal.timeout(15_000) }));
   const root = (process.env.SCRAPER_BASE_URL ?? "").trim().replace(/\/+$/, "");
+  const debug = new URL(target).searchParams.has("__debug");
   const exited = root
-    ? await read("exit", () => fetch(`${root}?url=${encodeURIComponent(target)}`, { signal: AbortSignal.timeout(25_000) }))
+    ? await read("exit", () =>
+        fetch(`${root}?url=${encodeURIComponent(target)}${debug ? "&debug=1" : ""}`, { signal: AbortSignal.timeout(25_000) })
+      )
     : { via: "exit", status: 0, error: "SCRAPER_BASE_URL not set" };
 
   return json({ target, direct, exit: exited });
