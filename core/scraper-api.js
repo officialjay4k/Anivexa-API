@@ -321,9 +321,17 @@ export function wrapFetch(original) {
     if (!looksBlocked(response)) return response;
 
     // A 200 challenge page still parses as HTML, so the body is the only tell.
-    if (response.status === 200) {
-      const text = await response.clone().text();
-      if (!CHALLENGE.test(text)) return response;
+    // Only an HTML body is a candidate, and only when it is small and arrives fast:
+    // reading a streamed or long body here would hold the caller until its own
+    // timeout, which is exactly how a direct fetch gets slower than no wrapper.
+    if (response.status === 200 && /text\/html/i.test(response.headers.get("content-type") ?? "")) {
+      const length = Number(response.headers.get("content-length") ?? 0);
+      if (length > 400_000) return response;
+      const text = await Promise.race([
+        response.clone().text(),
+        new Promise((resolve) => setTimeout(() => resolve(null), 2_000)),
+      ]);
+      if (text === null || !CHALLENGE.test(text)) return response;
     }
 
     stats.blocked += 1;
