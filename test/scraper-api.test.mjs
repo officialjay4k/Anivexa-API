@@ -11,10 +11,10 @@
 import http from "node:http";
 import { installScraperApi, resetScraperApiForTests } from "../core/scraper-api.js";
 
-const listen = (handler) =>
+const listen = (handler, address = "127.0.0.1") =>
   new Promise((resolve) => {
     const server = http.createServer(handler);
-    server.listen(0, "127.0.0.1", () => resolve({ server, port: server.address().port }));
+    server.listen(0, address, () => resolve({ server, port: server.address().port }));
   });
 
 const provider = await listen((req, res) => {
@@ -38,7 +38,7 @@ const api = await listen((req, res) => {
       upstream.pipe(res);
     })
     .on("error", (error) => res.writeHead(502).end(error.message));
-});
+}, "127.0.0.2");
 
 const target = `http://127.0.0.1:${provider.port}/catalog/find`;
 
@@ -48,7 +48,7 @@ const directBody = await direct.text();
 process.env.SCRAPER_PROVIDER = "scrapingbee";
 process.env.SCRAPER_BYPASS_LOCAL = "0";
 process.env.SCRAPER_API_KEY = "test-key";
-process.env.SCRAPER_BASE_URL = `http://127.0.0.1:${api.port}/api/v1/`;
+process.env.SCRAPER_BASE_URL = `http://127.0.0.2:${api.port}/api/v1/`;
 const installed = installScraperApi();
 
 const retried = await fetch(target);
@@ -59,7 +59,7 @@ const retriedBody = await retried.text();
 resetScraperApiForTests();
 process.env.SCRAPER_PROVIDER = "relay";
 delete process.env.SCRAPER_API_KEY;
-process.env.SCRAPER_BASE_URL = `http://127.0.0.1:${api.port}/api/v1/`;
+process.env.SCRAPER_BASE_URL = `http://127.0.0.2:${api.port}/api/v1/`;
 const relayInstalled = installScraperApi();
 const relayed = await fetch(target);
 const relayedBody = await relayed.text();

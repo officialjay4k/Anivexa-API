@@ -106,6 +106,14 @@ const absolute = (input) => {
 
 const looksBlocked = (response) => BLOCKED_STATUS.has(response.status);
 
+const isReplayable = (body) =>
+  typeof body === "string" ||
+  body instanceof ArrayBuffer ||
+  ArrayBuffer.isView(body) ||
+  body instanceof URLSearchParams ||
+  (typeof FormData !== "undefined" && body instanceof FormData) ||
+  (typeof Blob !== "undefined" && body instanceof Blob);
+
 /**
  * Wraps `fetch` once. The original is kept so the exit call, the Upstash mirror and
  * localhost never recurse through the adapter.
@@ -132,6 +140,22 @@ export function installScraperApi() {
     const bypassLocal = process.env.SCRAPER_BYPASS_LOCAL !== "0";
     if (bypassLocal && (host === "localhost" || host === "127.0.0.1")) return original(input, init);
     if (host.endsWith(".upstash.io")) return original(input, init);
+
+    // The exit's own host must never be relayed, or the retry asks the exit to fetch
+    // itself and the site's challenge is replaced by the exit's own refusal.
+    const root = baseUrl();
+    if (root) {
+      try {
+        if (new URL(root).hostname.toLowerCase() === host) return original(input, init);
+      } catch {
+        /* a malformed override is ignored here and surfaced by the exit call */
+      }
+    }
+
+    // A stream body cannot be sent twice, so it is buffered before the first attempt.
+    if (init?.body && !isReplayable(init.body)) {
+      init = { ...init, body: await new Response(init.body).arrayBuffer() };
+    }
 
     if (routed.has(host)) {
       const call = exitRequest(target, vendor, key, init);
