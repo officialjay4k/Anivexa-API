@@ -61,8 +61,52 @@ async function fetchFromAniList(id) {
     method: "POST",
     headers: { "Content-Type": "application/json", "Accept": "application/json", "User-Agent": UA },
     body,
+    signal: AbortSignal.timeout(6_000),
   }).catch(() => null);
   return await mediaFromResponse(res) ?? fetchFromAniListWeb(body);
+}
+
+const JIKAN = "https://api.jikan.moe/v4/anime";
+const JIKAN_STATUS = {
+  "Currently Airing": "RELEASING",
+  "Finished Airing": "FINISHED",
+  "Not yet aired": "NOT_YET_RELEASED",
+};
+
+/**
+ * AniList refuses datacenter egress and its own web fallback sits behind the same
+ * edge, so every provider's match step failed with "No data found" on Render.
+ * Jikan serves the same fields from MAL over a plain GET; titles and episode counts
+ * are all the matchers need, so a metadata miss costs a fallback, not the provider.
+ */
+async function fetchFromJikan(idMal) {
+  if (!idMal) return null;
+  const res = await fetch(`${JIKAN}/${idMal}`, {
+    headers: { "User-Agent": UA, Accept: "application/json" },
+    signal: AbortSignal.timeout(8_000),
+  }).catch(() => null);
+  if (!res?.ok) return null;
+  const payload = await res.json().catch(() => null);
+  const data = payload?.data;
+  if (!data) return null;
+  const titles = Array.isArray(data.titles) ? data.titles.map((entry) => entry?.title).filter(Boolean) : [];
+  const from = data.aired?.prop?.from ?? {};
+  return {
+    idMal: data.mal_id ?? idMal,
+    title: {
+      english: data.title_english ?? null,
+      romaji: data.title ?? null,
+      native: data.title_japanese ?? null,
+    },
+    status: JIKAN_STATUS[data.status] ?? "RELEASING",
+    format: data.type ?? null,
+    episodes: data.episodes ?? null,
+    seasonYear: data.year ?? from.year ?? null,
+    startDate: { year: from.year ?? null, month: from.month ?? null, day: from.day ?? null },
+    genres: (Array.isArray(data.genres) ? data.genres : []).map((entry) => entry?.name).filter(Boolean),
+    synonyms: titles.slice(1),
+    nextAiringEpisode: null,
+  };
 }
 
 async function getMedia(anilistId) {
@@ -77,7 +121,7 @@ async function getMedia(anilistId) {
       return r.json();
     }).catch(() => null);
 
-    const al = await fetchFromAniList(id);
+    const al = (await fetchFromAniList(id)) ?? (await fetchFromJikan(arm?.myanimelist ?? null));
     if (!al) throw new Error(`No data found for AniList ID ${id}`);
     const media = {
       id,

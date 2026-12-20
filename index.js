@@ -118,6 +118,37 @@ async function egressReport() {
     })
   );
   const ok = results.filter((row) => row.ok && !row.challenge).length;
+
+  // The matchers read AniList first; when that is refused, every provider fails with
+  // "No data found" and the per-provider rows below say nothing about the cause.
+  const metadata = await Promise.all([
+    (async () => {
+      const at = Date.now();
+      try {
+        const response = await fetch("https://graphql.anilist.co", {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({ query: "query($id:Int){Media(id:$id,type:ANIME){id title{romaji}}}", variables: { id: 16498 } }),
+          signal: AbortSignal.timeout(12_000),
+        });
+        const text = await response.text().catch(() => "");
+        return { source: "anilist", status: response.status, ok: response.ok, bytes: text.length, ms: Date.now() - at };
+      } catch (error) {
+        return { source: "anilist", status: 0, ok: false, bytes: 0, ms: Date.now() - at, error: error.message };
+      }
+    })(),
+    (async () => {
+      const at = Date.now();
+      try {
+        const response = await fetch("https://api.jikan.moe/v4/anime/16498", { signal: AbortSignal.timeout(12_000) });
+        const text = await response.text().catch(() => "");
+        return { source: "jikan", status: response.status, ok: response.ok, bytes: text.length, ms: Date.now() - at };
+      } catch (error) {
+        return { source: "jikan", status: 0, ok: false, bytes: 0, ms: Date.now() - at, error: error.message };
+      }
+    })(),
+  ]);
+
   return json({
     egress: {
       proxy: Boolean(getProxyUrl()),
@@ -125,6 +156,7 @@ async function egressReport() {
     },
     reachable: `${ok}/${results.length}`,
     total_ms: Date.now() - started,
+    metadata,
     providers: results,
   });
 }
@@ -144,14 +176,18 @@ async function diagnose(name, anilistId) {
     }
     const module = await diagnoseModules.get(name);
     const result = await module.getEpisodes(anilistId, {});
-    const episodes = Array.isArray(result?.episodes) ? result.episodes : [];
+    const lists = result?.episodes ?? result?.data?.episodes ?? [];
+    const episodes = Array.isArray(lists)
+      ? lists
+      : [...(Array.isArray(lists?.sub) ? lists.sub : []), ...(Array.isArray(lists?.dub) ? lists.dub : [])];
     return json({
       ok: episodes.length > 0,
       provider: name,
       anilist: anilistId,
       episodes: episodes.length,
+      sub: Array.isArray(lists?.sub) ? lists.sub.length : null,
+      dub: Array.isArray(lists?.dub) ? lists.dub.length : null,
       first: episodes[0]?.number ?? episodes[0]?.episode ?? null,
-      mode: result?.mode ?? null,
       keys: Object.keys(result ?? {}),
       ms: Date.now() - at,
     });
