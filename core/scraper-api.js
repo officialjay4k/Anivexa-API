@@ -369,7 +369,7 @@ export function wrapFetch(original) {
 
           // One refusal from a busy engine is retried once, after the queue drains a
           // little, so a rate limit is not mistaken for a site that cannot be read.
-          for (let tryIndex = 0; tryIndex < 2; tryIndex += 1) {
+          for (let tryIndex = 0; tryIndex < 3; tryIndex += 1) {
             let proxied;
             try {
               const call = exitRequest(target, engine, apiKey(), init, render);
@@ -386,12 +386,13 @@ export function wrapFetch(original) {
             if (engine === "scraperapi") stats.scraperapi_calls += 1;
             if (engine === "scrapingbee") stats.scrapingbee_calls += 1;
 
-            if (proxied.status === 429 || proxied.status >= 500) {
+            // 499 is the engine saying "too many of your requests at once".
+            if (proxied.status === 429 || proxied.status === 499 || proxied.status >= 500) {
               stats.exit_failures += 1;
               stats.last_failure = { host, engine, status: proxied.status, at: new Date().toISOString() };
               noteFailure(engine, proxied.status);
-              if (tryIndex === 0) {
-                await sleep(1_500);
+              if (tryIndex < 2) {
+                await sleep(2_500 * (tryIndex + 1));
                 continue;
               }
               break;
