@@ -23,6 +23,7 @@
  *   SCRAPER_API_KEY      vendor key; not needed when a relay base is set
  *   SCRAPER_BASE_URL     relay URL, or a vendor override
  *   SCRAPER_PAID_HOSTS   hosts allowed to reach the paid exit (suffix match)
+ *   SCRAPER_FREE_HOSTS   hosts retried through the free relay only (suffix match)
  *   SCRAPER_RENDER_HOSTS hosts that need render=true (suffix match)
  *   SCRAPER_CACHE_TTL    seconds, default 86400
  */
@@ -82,6 +83,9 @@ const chain = () => {
   return name ? [name] : [];
 };
 const renderHosts = () => list(process.env.SCRAPER_RENDER_HOSTS, []);
+// Metadata sources are rate limited, not blocked. A different address is enough,
+// and it must never reach a paid engine.
+const freeHosts = () => list(process.env.SCRAPER_FREE_HOSTS, ["anilist.co", "api.jikan.moe", "arm.haglund.dev"]);
 
 const matches = (host, entries) => entries.some((entry) => host === entry || host.endsWith(`.${entry}`));
 
@@ -273,7 +277,8 @@ export function installScraperApi() {
 
     // Rule 1: a host that is not on the paid list never reaches the exit, whatever
     // it answers. This is what keeps unrelated 403s from spending credits.
-    if (!matches(host, eligible)) {
+    const free = matches(host, freeHosts());
+    if (!matches(host, eligible) && !free) {
       stats.not_eligible += 1;
       return response;
     }
@@ -298,7 +303,10 @@ export function installScraperApi() {
       }
     }
 
-    for (const engine of chain()) {
+    // A rate-limited metadata host gets the free relay and nothing else.
+    const engines = free && !matches(host, eligible) ? ["relay"] : chain();
+
+    for (const engine of engines) {
       if (engine === "relay" && !baseUrl()) continue;
       if (engine === "scraperapi" && !(baseUrl() || apiKey())) continue;
       if (engine === "scrapingbee" && !(baseUrl() || process.env.SCRAPINGBEE_KEY || apiKey())) continue;
