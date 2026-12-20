@@ -70,10 +70,13 @@ async function search(query, page = 1) {
   const endpoint = new URL("/api/catalog/find", SITE);
   const referer = new URL("/search", SITE);
   referer.searchParams.set("q", query);
+  // The catalog endpoint refuses a bare POST from a cold session, so the search page
+  // is loaded first to hand the session its cookies and CSRF token.
   const data = await fetchJson(endpoint.href, referer.href, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ q: query, page }),
+    warm: [{ url: referer.href }],
   });
   return {
     results: Array.isArray(data?.data) ? data.data : [],
