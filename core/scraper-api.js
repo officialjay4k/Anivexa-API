@@ -56,6 +56,8 @@ const stats = {
   cache_writes: 0,
   scraperapi_calls: 0,
   scrapingbee_calls: 0,
+  last_exit: null,
+  last_cache_hit: null,
 };
 
 const provider = () => (process.env.SCRAPER_PROVIDER ?? "").trim().toLowerCase();
@@ -315,6 +317,7 @@ export function installScraperApi() {
       try {
         const entry = JSON.parse(cached);
         stats.cache_hits += 1;
+        stats.last_cache_hit = { host, at: new Date().toISOString() };
         return new Response(decodeBody(entry.body), {
           status: entry.status ?? 200,
           headers: { "content-type": entry.content_type ?? "application/octet-stream", "x-scraper-cache": "hit" },
@@ -358,6 +361,14 @@ export function installScraperApi() {
         "x-scraper-render": render ? "true" : "false",
       };
       if (proxied.headers.get("x-relay-engine")) headers["x-scraper-engine"] = proxied.headers.get("x-relay-engine");
+
+      stats.last_exit = {
+        host,
+        engine,
+        render,
+        status: proxied.status,
+        at: new Date().toISOString(),
+      };
 
       if (
         await redisSet(
