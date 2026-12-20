@@ -101,6 +101,23 @@ export function scraperApiEnabled() {
   return Boolean(apiKey());
 }
 
+/**
+ * Only these headers travel to the exit. A copied content-length or
+ * transfer-encoding describes the caller's own request and makes the exit's edge
+ * answer 400 before it ever sees the site.
+ */
+const FORWARDED_HEADERS = ["accept", "content-type", "referer", "user-agent", "x-requested-with"];
+
+function exitHeaders(init) {
+  const incoming = new Headers(init?.headers ?? {});
+  const headers = new Headers({ accept: incoming.get("accept") ?? "*/*" });
+  for (const name of FORWARDED_HEADERS.slice(1)) {
+    const value = incoming.get(name);
+    if (value) headers.set(name, value);
+  }
+  return headers;
+}
+
 /** The call that fetches `target` on our behalf, per each exit's documented shape. */
 function exitRequest(target, vendor, key, init, render) {
   const root = baseUrl();
@@ -109,24 +126,14 @@ function exitRequest(target, vendor, key, init, render) {
   const body = method === "GET" || method === "HEAD" ? undefined : init?.body;
 
   if (vendor === "relay") {
-    const incoming = new Headers(init?.headers ?? {});
-    const headers = new Headers({ accept: incoming.get("accept") ?? "*/*" });
-    for (const name of ["content-type", "referer", "user-agent", "x-requested-with"]) {
-      const value = incoming.get(name);
-      if (value) headers.set(name, value);
-    }
-    return { url: `${root}?url=${encoded}`, init: { method, headers, body } };
+    return { url: `${root}?url=${encoded}`, init: { method, headers: exitHeaders(init), body } };
   }
 
   // A relay base means the keys stay Worker secrets and never reach this process.
   if ((vendor === "scraperapi" || vendor === "scrapingbee") && root) {
-    const incoming = new Headers(init?.headers ?? {});
-    const headers = new Headers({ accept: incoming.get("accept") ?? "*/*" });
-    const contentType = incoming.get("content-type");
-    if (contentType) headers.set("content-type", contentType);
     return {
       url: `${root}?url=${encoded}&engine=${vendor}${render ? "&render=1" : ""}`,
-      init: { method, headers, body },
+      init: { method, headers: exitHeaders(init), body },
     };
   }
 
