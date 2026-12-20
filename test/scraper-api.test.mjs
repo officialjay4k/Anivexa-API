@@ -9,7 +9,7 @@
  *   node test/scraper-api.test.mjs
  */
 import http from "node:http";
-import { installScraperApi } from "../core/scraper-api.js";
+import { installScraperApi, resetScraperApiForTests } from "../core/scraper-api.js";
 
 const listen = (handler) =>
   new Promise((resolve) => {
@@ -54,7 +54,20 @@ const installed = installScraperApi();
 const retried = await fetch(target);
 const retriedBody = await retried.text();
 
+// Relay mode: no key, the relay URL carries the target. The same local API server
+// plays the relay, so a pass proves the adapter builds and follows that call.
+resetScraperApiForTests();
+process.env.SCRAPER_PROVIDER = "relay";
+delete process.env.SCRAPER_API_KEY;
+process.env.SCRAPER_BASE_URL = `http://127.0.0.1:${api.port}/api/v1/`;
+const relayInstalled = installScraperApi();
+const relayed = await fetch(target);
+const relayedBody = await relayed.text();
+
 const checks = [
+  ["relay mode installs without a key", relayInstalled === true],
+  ["relay mode retries the block", relayed.status === 200],
+  ["relay body comes from the exit", relayedBody.includes('"ok":true')],
   ["direct request is blocked", direct.status === 403],
   ["adapter installs with a key", installed === true],
   ["blocked request is retried", retried.status === 200],
