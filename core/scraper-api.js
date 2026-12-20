@@ -318,6 +318,14 @@ export function wrapFetch(original) {
 
     const response = await original(input, init);
     stats.direct += 1;
+    // Rule 1 decides before anything else runs: a host that is not on the paid list
+    // (or the small free list) gets the response untouched, with no body read and no
+    // second await. Everything below this line costs the direct path time.
+    const free = matches(host, freeHosts());
+    if (!matches(host, eligible) && !free) {
+      stats.not_eligible += 1;
+      return response;
+    }
     if (!looksBlocked(response)) return response;
 
     // A 200 challenge page still parses as HTML, so the body is the only tell.
@@ -335,14 +343,6 @@ export function wrapFetch(original) {
     }
 
     stats.blocked += 1;
-
-    // Rule 1: a host that is not on the paid list never reaches the exit, whatever
-    // it answers. This is what keeps unrelated 403s from spending credits.
-    const free = matches(host, freeHosts());
-    if (!matches(host, eligible) && !free) {
-      stats.not_eligible += 1;
-      return response;
-    }
 
     const method = (init?.method ?? "GET").toUpperCase();
     const render = matches(host, rendered);
