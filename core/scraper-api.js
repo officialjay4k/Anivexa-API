@@ -61,6 +61,7 @@ const stats = {
   scrapingbee_calls: 0,
   last_exit: null,
   last_cache_hit: null,
+  last_failure: null,
 };
 
 const provider = () => (process.env.SCRAPER_PROVIDER ?? "").trim().toLowerCase();
@@ -199,6 +200,39 @@ const cacheKey = (target, method, body) => {
   return `scraper:v1:${method}:${target}${shape ? `:${shape}` : ""}`;
 };
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Paid engines are rate limited by concurrency on every plan, and a burst of
+ * provider fan-out is exactly what trips that limit: the refusal then arrives
+ * faster than a real answer, which is how a retry ends up spending twice.
+ */
+const limit = () => Number(process.env.SCRAPER_CONCURRENCY ?? 2);
+let active = 0;
+const waiting = [];
+async function acquire() {
+  if (active < limit()) {
+    active += 1;
+    return;
+  }
+  await new Promise((resolve) => waiting.push(resolve));
+  active += 1;
+}
+function release() {
+  active -= 1;
+  const next = waiting.shift();
+  if (next) next();
+}
+
+/** Two callers asking for the same page share one paid call. */
+const inflight = new Map();
+const singleFlight = (key, work) => {
+  if (inflight.has(key)) return inflight.get(key);
+  const promise = work().finally(() => inflight.delete(key));
+  inflight.set(key, promise);
+  return promise;
+};
+
 const toBytes = (input) => {
   if (input instanceof Uint8Array) return input;
   if (input instanceof ArrayBuffer) return new Uint8Array(input);
@@ -307,62 +341,90 @@ export function wrapFetch(original) {
     // A rate-limited metadata host gets the free relay and nothing else.
     const engines = free && !matches(host, eligible) ? ["relay"] : chain();
 
-    for (const engine of engines) {
-      if (engine === "relay" && !baseUrl()) continue;
-      if (engine === "scraperapi" && !(baseUrl() || apiKey())) continue;
-      if (engine === "scrapingbee" && !(baseUrl() || process.env.SCRAPINGBEE_KEY || apiKey())) continue;
-
-      let proxied;
+    const attempt = async () => {
+      await acquire();
       try {
-        const call = exitRequest(target, engine, apiKey(), init, render);
-        proxied = await original(call.url, call.init);
-      } catch {
-        stats.exit_failures += 1;
-        continue;
+        for (const engine of engines) {
+          if (engine === "relay" && !baseUrl()) continue;
+          if (engine === "scraperapi" && !(baseUrl() || apiKey())) continue;
+          if (engine === "scrapingbee" && !(baseUrl() || process.env.SCRAPINGBEE_KEY || apiKey())) continue;
+
+          // One refusal from a busy engine is retried once, after the queue drains a
+          // little, so a rate limit is not mistaken for a site that cannot be read.
+          for (let tryIndex = 0; tryIndex < 2; tryIndex += 1) {
+            let proxied;
+            try {
+              const call = exitRequest(target, engine, apiKey(), init, render);
+              proxied = await original(call.url, call.init);
+            } catch (error) {
+              stats.exit_failures += 1;
+              stats.last_failure = { host, engine, error: String(error).slice(0, 160), at: new Date().toISOString() };
+              await sleep(600);
+              continue;
+            }
+
+            stats.exit_calls += 1;
+            if (engine === "scraperapi") stats.scraperapi_calls += 1;
+            if (engine === "scrapingbee") stats.scrapingbee_calls += 1;
+
+            if (proxied.status === 429 || proxied.status >= 500) {
+              stats.exit_failures += 1;
+              stats.last_failure = { host, engine, status: proxied.status, at: new Date().toISOString() };
+              if (tryIndex === 0) {
+                await sleep(1_500);
+                continue;
+              }
+              break;
+            }
+
+            if (!proxied.ok) {
+              // A refusal from the site itself is not cached and not retried here.
+              stats.exit_failures += 1;
+              stats.last_failure = { host, engine, status: proxied.status, at: new Date().toISOString() };
+              break;
+            }
+
+            const buffer = await proxied.arrayBuffer();
+            const contentType = proxied.headers.get("content-type") ?? "application/octet-stream";
+            return {
+              engine,
+              render,
+              status: proxied.status,
+              contentType,
+              buffer,
+              relayEngine: proxied.headers.get("x-relay-engine"),
+            };
+          }
+        }
+        return null;
+      } finally {
+        release();
       }
+    };
 
-      stats.exit_calls += 1;
-      if (engine === "scraperapi") stats.scraperapi_calls += 1;
-      if (engine === "scrapingbee") stats.scrapingbee_calls += 1;
+    const result = await singleFlight(cacheEntryKey, attempt);
+    if (!result) return response;
 
-      if (!proxied.ok) {
-        // A refused exit is not cached: the next request deserves a fresh attempt.
-        stats.exit_failures += 1;
-        continue;
-      }
+    stats.last_exit = { host, engine: result.engine, render: result.render, status: result.status, at: new Date().toISOString() };
 
-      // The engine and render flag come back on the response, so a probe can assert
-      // them without reading configuration.
-      const buffer = await proxied.arrayBuffer();
-      const contentType = proxied.headers.get("content-type") ?? "application/octet-stream";
-      const headers = {
-        "content-type": contentType,
-        "x-scraper-exit": engine,
-        "x-scraper-render": render ? "true" : "false",
-      };
-      if (proxied.headers.get("x-relay-engine")) headers["x-scraper-engine"] = proxied.headers.get("x-relay-engine");
-
-      stats.last_exit = {
-        host,
-        engine,
-        render,
-        status: proxied.status,
-        at: new Date().toISOString(),
-      };
-
-      if (
-        await redisSet(
-          cacheEntryKey,
-          JSON.stringify({ status: proxied.status, content_type: contentType, body: encodeBody(buffer) }),
-          cacheTtl()
-        )
-      ) {
-        stats.cache_writes += 1;
-      }
-
-      return new Response(buffer, { status: proxied.status, headers });
+    if (
+      await redisSet(
+        cacheEntryKey,
+        JSON.stringify({ status: result.status, content_type: result.contentType, body: encodeBody(result.buffer) }),
+        cacheTtl()
+      )
+    ) {
+      stats.cache_writes += 1;
     }
 
+    const headers = {
+      "content-type": result.contentType,
+      "x-scraper-exit": result.engine,
+      "x-scraper-render": result.render ? "true" : "false",
+    };
+    if (result.relayEngine) headers["x-scraper-engine"] = result.relayEngine;
+
+    return new Response(result.buffer, { status: result.status, headers });
     return response;
   };
 }
