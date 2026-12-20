@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import worker from "./index.js";
 import { compress, applyCompression } from "./core/compress.js";
 import { installGlobalProxy } from "./core/proxy.js";
+import { installScraperApi } from "./core/scraper-api.js";
 import { applyCors, handlePreflight } from "./core/cors.js";
 
 const PORT  = Number(process.env.PORT) || 4000;
@@ -106,6 +107,7 @@ const server = http.createServer(async (req, res) => {
 
 try {
   await installGlobalProxy();
+  installScraperApi();
 } catch (err) {
 
   console.error(`Proxy setup failed: ${err.message}`);

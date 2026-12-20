@@ -17,6 +17,8 @@ import animesaltHandler            from "./providers/animesalt.js";
 import { getEpisodesResponse, getFilteredEpisodesResponse } from "./core/episode-cache.js";
 import { resolveProviders }         from "./core/episode-strategy.js";
 import { getAsync, setAsync, isFresh, mapTTL, WATCH_TTL, _CACHE_ENABLED } from "./core/smartcache.js";
+import { getProxyUrl } from "./core/proxy.js";
+import { scraperApiEnabled } from "./core/scraper-api.js";
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data, null, 2), {
@@ -65,6 +67,99 @@ async function cachedWatch(cacheKey, handlerFn, ttl = WATCH_TTL) {
   finally { watchInflight.delete(cacheKey); }
 }
 
+const EGRESS_TARGETS = {
+  anihq: "https://anihq.cc",
+  reanime: "https://reanime.to",
+  anikoto: "https://anikototv.to",
+  animegg: "https://www.animegg.org",
+  animenosub: "https://animenosub.to",
+  anizone: "https://anizone.to",
+  pahenime: "https://pahenime.com",
+  kaa: "https://kaa.al",
+  animedunya: "https://anime-dunya.com",
+  animeonsen: "https://www.animeonsen.xyz",
+  anipm: "https://anipm.pk",
+  animeheaven: "https://animeheaven.me",
+  mmani: "https://mmani.bluesagenaturals.com",
+  animesalt: "https://animesalt.cx",
+};
+
+const CHALLENGE = /(just a moment|attention required|cf-chl|enable javascript and cookies|checking your browser)/i;
+
+/**
+ * One status per provider host, fetched through whatever egress is configured.
+ * Without this, "is the proxy working?" is answered by guessing from stream
+ * failures; here the same request that a provider makes is made and reported.
+ */
+async function egressReport() {
+  const targets = Object.entries(EGRESS_TARGETS);
+  const started = Date.now();
+  const results = await Promise.all(
+    targets.map(async ([name, target]) => {
+      const at = Date.now();
+      try {
+        const response = await fetch(target, {
+          redirect: "follow",
+          signal: AbortSignal.timeout(12_000),
+          headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36" },
+        });
+        const text = await response.text().catch(() => "");
+        return {
+          provider: name,
+          status: response.status,
+          ok: response.status < 400,
+          challenge: CHALLENGE.test(text.slice(0, 4_000)),
+          bytes: text.length,
+          ms: Date.now() - at,
+        };
+      } catch (error) {
+        return { provider: name, status: 0, ok: false, challenge: false, bytes: 0, ms: Date.now() - at, error: error.message };
+      }
+    })
+  );
+  const ok = results.filter((row) => row.ok && !row.challenge).length;
+  return json({
+    egress: {
+      proxy: Boolean(getProxyUrl()),
+      scraper_api: scraperApiEnabled() ? (process.env.SCRAPER_PROVIDER ?? "").trim() : false,
+    },
+    reachable: `${ok}/${results.length}`,
+    total_ms: Date.now() - started,
+    providers: results,
+  });
+}
+
+const diagnoseModules = new Map();
+
+/**
+ * Runs one provider's episode lookup and reports what it saw, so a "match not
+ * confident" answer can be traced to the upstream response instead of the stream.
+ */
+async function diagnose(name, anilistId) {
+  if (!EGRESS_TARGETS[name]) return json({ error: `unknown provider ${name}` }, 404);
+  const at = Date.now();
+  try {
+    if (!diagnoseModules.has(name)) {
+      diagnoseModules.set(name, await import(`./providers/${name === "kaa" ? "kickassanime" : name}.js`));
+    }
+    const module = await diagnoseModules.get(name);
+    const result = await module.getEpisodes(anilistId, {});
+    const episodes = Array.isArray(result?.episodes) ? result.episodes : [];
+    return json({
+      ok: episodes.length > 0,
+      provider: name,
+      anilist: anilistId,
+      episodes: episodes.length,
+      first: episodes[0]?.number ?? episodes[0]?.episode ?? null,
+      mode: result?.mode ?? null,
+      keys: Object.keys(result ?? {}),
+      ms: Date.now() - at,
+    });
+  } catch (error) {
+    return json({ ok: false, provider: name, anilist: anilistId, error: error.message, ms: Date.now() - at }, 200);
+  }
+}
+
 export default {
   async fetch(request, env) {
     const url  = new URL(request.url);
@@ -81,7 +176,12 @@ export default {
       });
     }
 
-    let m = path.match(/^\/map\/(\d+)\/?$/);
+    if (path === "/egress" || path === "/proxy/check") return egressReport();
+
+    let m = path.match(/^\/diagnose\/([a-z0-9]+)\/(\d+)\/?$/i);
+    if (m) return diagnose(m[1].toLowerCase(), m[2]);
+
+    m = path.match(/^\/map\/(\d+)\/?$/);
     if (m) {
       const anilistId = m[1];
       const cacheKey  = `map:${anilistId}`;
