@@ -161,6 +161,49 @@ async function egressReport() {
   });
 }
 
+/**
+ * Compares one target fetched directly and through the configured exit, so a relay
+ * that is unreachable from the host (rather than blocked by the site) is visible.
+ */
+async function exitProbe(target) {
+  let host = "";
+  try {
+    host = new URL(target).hostname.toLowerCase();
+  } catch {
+    return json({ error: "invalid url" }, 400);
+  }
+  const known = Object.values(EGRESS_TARGETS).some((entry) => new URL(entry).hostname === host) ||
+    host === "cdn.anime-dunya.com";
+  if (!known) return json({ error: `host not in provider list: ${host}` }, 403);
+
+  const read = async (label, run) => {
+    const at = Date.now();
+    try {
+      const response = await run();
+      const text = await response.text().catch(() => "");
+      return {
+        via: label,
+        status: response.status,
+        bytes: text.length,
+        challenge: CHALLENGE.test(text.slice(0, 4_000)),
+        relay_status: response.headers.get("x-relay-status"),
+        relay_host: response.headers.get("x-relay-host"),
+        ms: Date.now() - at,
+      };
+    } catch (error) {
+      return { via: label, status: 0, error: error.message, ms: Date.now() - at };
+    }
+  };
+
+  const direct = await read("direct", () => fetch(target, { redirect: "follow", signal: AbortSignal.timeout(15_000) }));
+  const root = (process.env.SCRAPER_BASE_URL ?? "").trim().replace(/\/+$/, "");
+  const exited = root
+    ? await read("exit", () => fetch(`${root}?url=${encodeURIComponent(target)}`, { signal: AbortSignal.timeout(25_000) }))
+    : { via: "exit", status: 0, error: "SCRAPER_BASE_URL not set" };
+
+  return json({ target, direct, exit: exited });
+}
+
 const diagnoseModules = new Map();
 
 /**
@@ -213,6 +256,12 @@ export default {
     }
 
     if (path === "/egress" || path === "/proxy/check") return egressReport();
+
+    if (path === "/exit-probe") {
+      const target = url.searchParams.get("url");
+      if (!target) return json({ error: "missing url" }, 400);
+      return exitProbe(target);
+    }
 
     let m = path.match(/^\/diagnose\/([a-z0-9]+)\/(\d+)\/?$/i);
     if (m) return diagnose(m[1].toLowerCase(), m[2]);
